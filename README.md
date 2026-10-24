@@ -34,6 +34,14 @@ OUTLOOK_TEST_POWERSHELL=/path/to/pwsh cargo test --test desktop_bridge -- --igno
 
 ## Install
 
+### Homebrew
+
+```sh
+brew install rvben/tap/outlook-cli
+```
+
+### Other installation methods
+
 ```console
 cargo install outlook-cli --locked
 # or, using a prebuilt wheel (supported platforms below)
