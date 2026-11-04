@@ -45,6 +45,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         field("isRead", "boolean"),
         field("hasAttachments", "boolean"),
         field("importance", "string"),
+        json!({"name":"conversationId","type":"string","nullable":true}),
     ];
     let mut commands = vec![
         json!({"name":"tui","description":"Read-only keyboard inbox with search, folders, pagination, and message preview",
@@ -328,7 +329,55 @@ pub fn generate(command_filter: Option<&str>) -> Value {
                 arg("--bcc", "array", "Replace BCC recipients; repeatable"),
                 arg("--clear-bcc", "boolean", "Remove all BCC recipients"),
                 arg("--subject", "string", "Replace the subject"),
-                arg("--body", "string", "Replace the body, or - for stdin")
+                arg(
+                    "--body",
+                    "string",
+                    "Replace the whole body, including any quoted original, or - for stdin"
+                )
+            ]);
+            value
+        },
+        {
+            let mut value = single(
+                "mail draft reply",
+                "Save a reply draft in the original's conversation without sending it",
+                "non_idempotent",
+                response_draft_fields(),
+            );
+            value["args"] = json!([
+                required_arg("id", "string", "Message ID to reply to"),
+                arg("--all", "boolean", "Reply to all original recipients"),
+                arg(
+                    "--cc",
+                    "array",
+                    "CC address added to the filled-in recipients; repeatable"
+                ),
+                arg("--bcc", "array", "BCC address; repeatable"),
+                arg(
+                    "--body",
+                    "string",
+                    "Comment above the quoted original, or - for stdin"
+                )
+            ]);
+            value
+        },
+        {
+            let mut value = single(
+                "mail draft forward",
+                "Save a forward draft, with the original's attachments, without sending it",
+                "non_idempotent",
+                response_draft_fields(),
+            );
+            value["args"] = json!([
+                required_arg("id", "string", "Message ID to forward"),
+                required_arg("--to", "array", "Recipient address; repeatable"),
+                arg("--cc", "array", "CC address; repeatable"),
+                arg("--bcc", "array", "BCC address; repeatable"),
+                arg(
+                    "--body",
+                    "string",
+                    "Comment above the forwarded original, or - for stdin"
+                )
             ]);
             value
         },
@@ -609,6 +658,15 @@ pub fn generate(command_filter: Option<&str>) -> Value {
     })
 }
 
+fn response_draft_fields() -> Vec<Value> {
+    vec![
+        field("id", "string"),
+        field("subject", "string"),
+        field("isDraft", "boolean"),
+        json!({"name":"conversationId","type":"string","nullable":true}),
+    ]
+}
+
 pub fn backend_capabilities() -> Value {
     json!({
         "graph":{"authentication":"delegated_oauth_device_code","id_type":"ImmutableId","default":true},
@@ -616,7 +674,7 @@ pub fn backend_capabilities() -> Value {
             "authentication":"windows_outlook_profile",
             "platforms":["windows","wsl"],
             "requires":"classic Outlook and Windows PowerShell; new Outlook is unsupported",
-            "supported_commands":["tui","mail folders","inbox","mail list","mail read","mail search","mail draft list","mail send","mail reply","mail move","mail delete","mail mark-read","mail mark-unread","mail draft create","mail draft update","mail draft send","mail draft delete","auth status","doctor"],
+            "supported_commands":["tui","mail folders","inbox","mail list","mail read","mail search","mail draft list","mail send","mail reply","mail move","mail delete","mail mark-read","mail mark-unread","mail draft create","mail draft update","mail draft reply","mail draft forward","mail draft send","mail draft delete","auth status","doctor"],
             "id_type":"desktop: base64 JSON containing EntryID and StoreID; may change after moves",
             "search":"case-insensitive literal subject/sender text in one folder; default inbox",
             "pagination":"position-based; at most 1000 items scanned per page; mailbox changes can shift results",

@@ -1,6 +1,6 @@
 use outlook_cli::{
     graph::Page,
-    presentation::{PageKind, message_text, page_text, safe_text},
+    presentation::{PageKind, message_text, page_text, response_draft_text, safe_text},
 };
 use serde_json::json;
 
@@ -79,4 +79,21 @@ fn attachment_sizes_and_event_context_are_readable() {
     let text = page_text(&page, PageKind::Events);
     assert!(text.contains("Europe/Amsterdam"));
     assert!(text.contains("Room 2"));
+}
+
+#[test]
+fn response_draft_confirmation_strips_controls_from_the_senders_subject() {
+    let text = response_draft_text(
+        "reply",
+        &json!({"id":"draft-1","subject":"RE: \u{1b}[2J\u{1b}]0;owned\u{7}Invoice\u{202e}fdp.exe\r\nFake line"}),
+    );
+    assert!(
+        !text.contains('\u{1b}') && !text.contains('\u{202e}'),
+        "{text:?}"
+    );
+    assert!(
+        text.starts_with("Saved reply draft “RE: Invoicefdp.exe Fake line”."),
+        "{text:?}"
+    );
+    assert!(text.contains("draft-1"), "{text:?}");
 }

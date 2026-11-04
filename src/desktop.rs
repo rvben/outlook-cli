@@ -1,5 +1,5 @@
 //! Classic Outlook automation through a fixed PowerShell script and JSON stdin.
-use crate::{error::AppError, graph::Page};
+use crate::{backend::DraftKind, error::AppError, graph::Page};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -132,6 +132,22 @@ impl DesktopClient {
     pub async fn send_draft(&self, id: &str) -> Result<Value, AppError> {
         self.run(json!({"operation":"draft_send", "id":decode_id(id)?}))
             .await
+    }
+    pub async fn create_response_draft(
+        &self,
+        id: &str,
+        kind: DraftKind,
+        to: &[String],
+        cc: &[String],
+        bcc: &[String],
+        body: &str,
+    ) -> Result<Value, AppError> {
+        let mode = match kind {
+            DraftKind::Reply => "reply",
+            DraftKind::ReplyAll => "all",
+            DraftKind::Forward => "forward",
+        };
+        self.run(json!({"operation":"respond_draft", "id":decode_id(id)?, "mode":mode, "to":to, "cc":cc, "bcc":bcc, "body":body})).await
     }
     pub async fn reply(&self, id: &str, body: &str, all: bool) -> Result<Value, AppError> {
         self.run(json!({"operation":"reply", "id":decode_id(id)?, "body":body, "all":all}))

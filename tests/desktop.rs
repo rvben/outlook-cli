@@ -111,6 +111,17 @@ fn desktop_read_only_policy_is_enforced_before_backend_access() {
         ],
         vec!["mail", "draft", "create", "--body", "-"],
         vec!["mail", "draft", "update", "id", "--body", "-"],
+        vec!["mail", "draft", "reply", "id", "--all", "--body", "-"],
+        vec![
+            "mail",
+            "draft",
+            "forward",
+            "id",
+            "--to",
+            "next@example.com",
+            "--body",
+            "-",
+        ],
         vec!["mail", "draft", "send", "id"],
         vec!["mail", "draft", "delete", "id"],
     ] {

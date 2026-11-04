@@ -1,3 +1,4 @@
+use outlook_cli::backend::DraftKind;
 use outlook_cli::graph::GraphClient;
 use serde_json::json;
 use wiremock::matchers::{body_bytes, body_json, header, method, path, query_param};
@@ -446,4 +447,191 @@ async fn folder_listing_supports_root_children_and_continuations() {
         client.folders(Some("inbox"), 1, None).await.unwrap().items[0]["id"],
         "child"
     );
+}
+
+fn reply_draft(cc: serde_json::Value) -> serde_json::Value {
+    json!({
+        "id":"draft-1",
+        "subject":"RE: Hello",
+        "isDraft":true,
+        "conversationId":"conversation-1",
+        "toRecipients":[{"emailAddress":{"address":"sender@example.com"}}],
+        "ccRecipients":cc,
+        "bccRecipients":[]
+    })
+}
+
+#[tokio::test]
+async fn reply_drafts_use_graphs_create_actions_and_are_never_sent() {
+    for (kind, action) in [
+        (DraftKind::Reply, "createReply"),
+        (DraftKind::ReplyAll, "createReplyAll"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1.0/me/messages/message-1/{action}")))
+            .and(header("authorization", "Bearer secret"))
+            .and(header("prefer", "IdType=\"ImmutableId\""))
+            .and(body_json(json!({"comment":"Looks good"})))
+            .respond_with(ResponseTemplate::new(201).set_body_json(reply_draft(json!([]))))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client =
+            GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
+
+        let draft = client
+            .create_response_draft("message-1", kind, &[], &[], &[], "Looks good")
+            .await
+            .unwrap();
+
+        assert_eq!(draft["id"], "draft-1");
+        assert_eq!(draft["conversationId"], "conversation-1");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "a draft without extra recipients needs one call"
+        );
+    }
+}
+
+#[tokio::test]
+async fn forward_drafts_send_recipients_with_the_create_call() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/message-1/createForward"))
+        .and(body_json(json!({
+            "comment":"FYI",
+            "toRecipients":[{"emailAddress":{"address":"next@example.com"}}]
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"draft-2"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
+
+    let draft = client
+        .create_response_draft(
+            "message-1",
+            DraftKind::Forward,
+            &["next@example.com".into()],
+            &[],
+            &[],
+            "FYI",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft["id"], "draft-2");
+}
+
+#[tokio::test]
+async fn extra_recipients_are_added_to_the_ones_graph_filled_in() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/message-1/createReplyAll"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(reply_draft(json!([
+            {"emailAddress":{"name":"Copy","address":"copy@example.com"}}
+        ]))))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/v1.0/me/messages/draft-1"))
+        .and(header("prefer", "IdType=\"ImmutableId\""))
+        .and(body_json(json!({
+            "ccRecipients":[
+                {"emailAddress":{"name":"Copy","address":"copy@example.com"}},
+                {"emailAddress":{"address":"manager@example.com"}}
+            ],
+            "bccRecipients":[{"emailAddress":{"address":"archive@example.com"}}]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"draft-1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
+
+    let draft = client
+        .create_response_draft(
+            "message-1",
+            DraftKind::ReplyAll,
+            &[],
+            &["manager@example.com".into()],
+            &["archive@example.com".into()],
+            "",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(draft["id"], "draft-1");
+}
+
+#[tokio::test]
+async fn a_failed_recipient_update_names_the_saved_draft_and_is_not_retryable() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/message-1/createReply"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(reply_draft(json!([]))))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path("/v1.0/me/messages/draft-1"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let client =
+        GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
+
+    let error = client
+        .create_response_draft(
+            "message-1",
+            DraftKind::Reply,
+            &[],
+            &["manager@example.com".into()],
+            &[],
+            "",
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("draft-1"), "{error}");
+    assert!(
+        !error.contract().retryable,
+        "retrying would create a second draft"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_draft_without_recipient_lists_is_not_patched_blindly() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/message-1/createReply"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"draft-1"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"draft-1"})))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let client =
+        GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
+
+    let error = client
+        .create_response_draft(
+            "message-1",
+            DraftKind::Reply,
+            &[],
+            &["manager@example.com".into()],
+            &[],
+            "",
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("draft-1"), "{error}");
 }

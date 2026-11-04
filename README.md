@@ -186,6 +186,8 @@ outlook mail send --to person@example.com --bcc archive@example.com \
 outlook mail move MESSAGE_ID --destination archive
 outlook mail delete MESSAGE_ID --yes
 outlook mail draft create --to person@example.com --subject 'Report' --body 'Attached.'
+printf 'Looks good to me.' | outlook mail draft reply MESSAGE_ID --all --body -
+outlook mail draft forward MESSAGE_ID --to person@example.com --body 'FYI'
 outlook mail attachment add DRAFT_ID ./report.pdf --content-type application/pdf
 outlook mail attachment list DRAFT_ID
 outlook mail attachment download MESSAGE_ID ATTACHMENT_ID ./report.pdf
@@ -204,6 +206,14 @@ outlook config path
 outlook doctor --offline
 outlook schema --command 'mail send'
 ```
+
+`mail reply` sends immediately. To review a reply first, `mail draft reply`
+and `mail draft forward` save a draft in the original's conversation, with
+Outlook's `RE:`/`FW:` subject, recipients, and quoted original (forwards keep
+the original's attachments). The `--body` text goes above the quoted original,
+and `--cc`/`--bcc` add to the recipients Outlook fills in. Nothing is sent
+until `mail draft send` or Send in Outlook; `mail draft update --body` replaces
+the whole body, quoted original included.
 
 Graph message and event requests opt into immutable Outlook IDs. Remote
 writes are blocked when the active profile is read-only. Destructive commands

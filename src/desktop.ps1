@@ -36,7 +36,9 @@ function Message($mail, $storeId, $detail) {
         isRead = -not $mail.UnRead
         isDraft = -not $mail.Sent
         importance = @('low','normal','high')[[int]$mail.Importance]
+        conversationId = $null
     }
+    if ($mail.ConversationID) { $result.conversationId = [string]$mail.ConversationID }
     $attachments = $null
     try {
         $attachments = $mail.Attachments
@@ -54,6 +56,12 @@ function Invalid($message) { throw [ArgumentException]::new($message) }
 function RequireDraft($mail) {
     if ($mail.Sent -or $mail.Submitted) { Invalid 'The requested message is not an editable draft.' }
 }
+function AddRecipients($recipients, $addresses, $type) {
+    foreach ($address in $addresses) {
+        $recipient = Keep ($recipients.Add([string]$address))
+        $recipient.Type = $type
+    }
+}
 function EditMail($mail, $request) {
     $recipients = Keep ($mail.Recipients)
     $type = 0
@@ -64,10 +72,7 @@ function EditMail($mail, $request) {
             $recipient = Keep ($recipients.Item($i))
             if ($recipient.Type -eq $type) { $recipients.Remove($i) }
         }
-        foreach ($address in $request.$field) {
-            $recipient = Keep ($recipients.Add([string]$address))
-            $recipient.Type = $type
-        }
+        AddRecipients $recipients $request.$field $type
     }
     if ($null -ne $request.subject) { $mail.Subject = [string]$request.subject }
     if ($null -ne $request.body) { $mail.BodyFormat = 1; $mail.Body = [string]$request.body }
@@ -126,7 +131,7 @@ try {
                 $result = SavedMessage $mail
             }
         }
-        { $_ -in 'mark_read','move','delete','reply','draft_update','draft_send','draft_delete' } {
+        { $_ -in 'mark_read','move','delete','reply','respond_draft','draft_update','draft_send','draft_delete' } {
             $mail = Mail $request.id
             $id = Identifier $request.id.entry $request.id.store
             if ($request.operation -like 'draft_*') { RequireDraft $mail }
@@ -152,6 +157,22 @@ try {
                     PrependBody $reply ([string]$request.body)
                     SendMail $reply
                     $result = @{sent=$true; message_id=$id; reply_all=[bool]$request.all}
+                }
+                'respond_draft' {
+                    switch ([string]$request.mode) {
+                        'reply' { $draft = Keep ($mail.Reply()) }
+                        'all' { $draft = Keep ($mail.ReplyAll()) }
+                        'forward' { $draft = Keep ($mail.Forward()) }
+                        default { Invalid 'Unsupported draft response mode.' }
+                    }
+                    # Outlook fills in the thread, subject prefix, recipients, and quoted original.
+                    $recipients = Keep ($draft.Recipients)
+                    AddRecipients $recipients $request.to 1
+                    AddRecipients $recipients $request.cc 2
+                    AddRecipients $recipients $request.bcc 3
+                    if ([string]$request.body) { PrependBody $draft ([string]$request.body) }
+                    $draft.Save()
+                    $result = SavedMessage $draft
                 }
                 'draft_update' {
                     EditMail $mail $request

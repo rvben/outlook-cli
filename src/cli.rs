@@ -311,9 +311,38 @@ pub enum DraftCommand {
         clear_bcc: bool,
         #[arg(long)]
         subject: Option<String>,
-        /// Plain-text body, or - to read stdin
+        /// Replace the whole body, including any quoted original; plain text, or - to read stdin
         #[arg(long)]
         body: Option<String>,
+    },
+    /// Save a reply draft in the original's conversation without sending it
+    Reply {
+        id: String,
+        /// Reply to all original recipients
+        #[arg(long)]
+        all: bool,
+        /// CC address to add to the recipients Outlook fills in; repeatable
+        #[arg(long)]
+        cc: Vec<String>,
+        /// BCC address to add; repeatable
+        #[arg(long)]
+        bcc: Vec<String>,
+        /// Plain-text comment placed above the quoted original, or - to read stdin
+        #[arg(long, default_value = "")]
+        body: String,
+    },
+    /// Save a forward draft, with the original's attachments, without sending it
+    Forward {
+        id: String,
+        #[arg(long, required = true)]
+        to: Vec<String>,
+        #[arg(long)]
+        cc: Vec<String>,
+        #[arg(long)]
+        bcc: Vec<String>,
+        /// Plain-text comment placed above the forwarded original, or - to read stdin
+        #[arg(long, default_value = "")]
+        body: String,
     },
     /// Send an existing draft
     Send { id: String },

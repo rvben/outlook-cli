@@ -8,6 +8,14 @@ use crate::{
 };
 use serde_json::Value;
 
+/// How a saved draft answers the message it was created from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftKind {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
 pub enum MailBackend {
     Graph(GraphClient),
     Desktop(DesktopClient),
@@ -68,6 +76,29 @@ impl MailBackend {
         match self {
             Self::Graph(client) => client.send_draft(id).await,
             Self::Desktop(client) => client.send_draft(id).await,
+        }
+    }
+    /// Saves a reply, reply-all, or forward draft threaded with the original; never sends.
+    pub async fn create_response_draft(
+        &self,
+        id: &str,
+        kind: DraftKind,
+        to: &[String],
+        cc: &[String],
+        bcc: &[String],
+        body: &str,
+    ) -> Result<Value, AppError> {
+        match self {
+            Self::Graph(client) => {
+                client
+                    .create_response_draft(id, kind, to, cc, bcc, body)
+                    .await
+            }
+            Self::Desktop(client) => {
+                client
+                    .create_response_draft(id, kind, to, cc, bcc, body)
+                    .await
+            }
         }
     }
     pub async fn reply(&self, id: &str, body: &str, all: bool) -> Result<Value, AppError> {

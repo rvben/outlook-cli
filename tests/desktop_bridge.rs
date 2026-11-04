@@ -270,3 +270,107 @@ fn powershell_bridge_edits_drafts_and_rejects_invalid_writes() {
         assert!(value.get("_mock").is_none(), "unexpected mutation: {value}");
     }
 }
+
+fn decoded_entry(id: &Value) -> String {
+    let bytes = STANDARD
+        .decode(id.as_str().unwrap().strip_prefix("desktop:").unwrap())
+        .unwrap();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["entry"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "requires PowerShell; set OUTLOOK_TEST_POWERSHELL and run --ignored"
+)]
+fn powershell_bridge_saves_threaded_response_drafts_without_sending() {
+    let original = json!({"entry":"AB01","store":"AABB"});
+    for (mode, entry, recipients) in [
+        (
+            "reply",
+            "RE01",
+            json!([
+                {"Address":"sender@example.com","Type":1},
+                {"Address":"manager@example.com","Type":2},
+                {"Address":"archive@example.com","Type":3}
+            ]),
+        ),
+        (
+            "all",
+            "RE01",
+            json!([
+                {"Address":"sender@example.com","Type":1},
+                {"Address":"copy@example.com","Type":1},
+                {"Address":"manager@example.com","Type":2},
+                {"Address":"archive@example.com","Type":3}
+            ]),
+        ),
+    ] {
+        let (ok, value) = bridge(json!({
+            "operation":"respond_draft","id":original,"mode":mode,
+            "to":[],"cc":["manager@example.com"],"bcc":["archive@example.com"],
+            "body":"Draft 日本語 $(exit)"
+        }));
+        assert!(ok, "{value}");
+        assert_eq!(
+            value["_mock"]["action"], "save",
+            "a draft must never be sent"
+        );
+        assert_eq!(value["_mock"]["reply"], mode);
+        assert_eq!(value["_mock"]["recipients"], recipients);
+        assert_eq!(
+            value["_mock"]["body"],
+            "Draft 日本語 $(exit)\r\n\r\nFull message body"
+        );
+        assert_eq!(value["isDraft"], true);
+        assert_eq!(value["conversationId"], "C0FFEE01");
+        assert_eq!(decoded_entry(&value["id"]), entry);
+    }
+
+    let (ok, value) = bridge(json!({
+        "operation":"respond_draft","id":original,"mode":"forward",
+        "to":["next@example.com"],"cc":[],"bcc":[],"body":""
+    }));
+    assert!(ok, "{value}");
+    assert_eq!(value["_mock"]["action"], "save");
+    assert_eq!(value["_mock"]["reply"], "forward");
+    assert_eq!(
+        value["_mock"]["recipients"],
+        json!([{"Address":"next@example.com","Type":1}])
+    );
+    assert_eq!(
+        value["_mock"]["body"], "Full message body",
+        "an empty comment leaves the quoted original untouched"
+    );
+    assert_eq!(decoded_entry(&value["id"]), "FW01");
+
+    let (ok, value) = bridge(json!({
+        "operation":"respond_draft","id":{"entry":"HT01","store":"AABB"},"mode":"forward",
+        "to":["next@example.com"],"cc":[],"bcc":[],"body":"FYI"
+    }));
+    assert!(ok, "{value}");
+    assert_eq!(value["_mock"]["bodyFormat"], 2);
+    assert!(
+        value["_mock"]["htmlBody"]
+            .as_str()
+            .unwrap()
+            .contains("tab-interval:36pt\"><div>FYI</div><br><div class=WordSection1>"),
+        "{value}"
+    );
+
+    for request in [
+        json!({"operation":"respond_draft","id":original,"mode":"send","to":[],"cc":[],"bcc":[],"body":"x"}),
+        json!({"operation":"respond_draft","id":{"entry":"CA01","store":"AABB"},"mode":"reply","to":[],"cc":[],"bcc":[],"body":"x"}),
+    ] {
+        let (ok, value) = bridge(request);
+        assert!(!ok, "{value}");
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        assert!(value.get("_mock").is_none(), "unexpected mutation: {value}");
+    }
+    let (ok, value) = bridge(json!({"operation":"read","id":original}));
+    assert!(ok, "{value}");
+    assert_eq!(value["conversationId"], "C0FFEE01");
+}

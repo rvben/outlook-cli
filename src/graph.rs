@@ -2,11 +2,11 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::error::AppError;
+use crate::{backend::DraftKind, error::AppError};
 
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
-const MESSAGE_SUMMARY_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,importance,bodyPreview,webLink";
-const MESSAGE_DETAIL_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,importance,bodyPreview,body,webLink";
+const MESSAGE_SUMMARY_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,importance,bodyPreview,conversationId,webLink";
+const MESSAGE_DETAIL_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,importance,bodyPreview,body,conversationId,webLink";
 const IMMUTABLE_ID: &str = "IdType=\"ImmutableId\"";
 const SMALL_ATTACHMENT_LIMIT: usize = 3 * 1024 * 1024;
 pub const MAX_ATTACHMENT_SIZE: usize = 150 * 1024 * 1024;
@@ -391,6 +391,65 @@ impl GraphClient {
         )
         .await?;
         Ok(json!({"sent":true,"message_id":id,"reply_all":all}))
+    }
+
+    pub async fn create_response_draft(
+        &self,
+        id: &str,
+        kind: DraftKind,
+        to: &[String],
+        cc: &[String],
+        bcc: &[String],
+        body: &str,
+    ) -> Result<Value, AppError> {
+        let action = match kind {
+            DraftKind::Reply => "createReply",
+            DraftKind::ReplyAll => "createReplyAll",
+            DraftKind::Forward => "createForward",
+        };
+        let mut payload = json!({"comment":body});
+        if kind == DraftKind::Forward {
+            payload["toRecipients"] = Value::Array(recipients(to));
+        }
+        let draft = self
+            .post_value(
+                self.endpoint(&format!("me/messages/{}/{action}", segment(id)))?,
+                payload,
+                true,
+            )
+            .await?;
+        if cc.is_empty() && bcc.is_empty() {
+            return Ok(draft);
+        }
+        let draft_id = draft["id"]
+            .as_str()
+            .ok_or_else(|| AppError::Api("Graph returned a draft without an id".into()))?;
+        // The draft now exists, so a failure here must not invite a retry that creates another.
+        let incomplete = |reason: String| {
+            AppError::Api(format!(
+                "draft {draft_id} was saved without the extra CC/BCC recipients: {reason}; \
+                 add them with `outlook mail draft update` or delete the draft"
+            ))
+        };
+        let mut update = serde_json::Map::new();
+        for (field, extra) in [("ccRecipients", cc), ("bccRecipients", bcc)] {
+            if extra.is_empty() {
+                continue;
+            }
+            let mut merged = draft[field]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| incomplete(format!("Graph did not return the draft's {field}")))?;
+            merged.extend(recipients(extra));
+            update.insert(field.into(), Value::Array(merged));
+        }
+        self.patch_value(
+            self.endpoint(&format!("me/messages/{}", segment(draft_id)))?,
+            Value::Object(update),
+            true,
+        )
+        .await
+        .map_err(|error| incomplete(error.to_string()))
     }
 
     pub async fn move_message(&self, id: &str, destination: &str) -> Result<Value, AppError> {

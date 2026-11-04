@@ -207,6 +207,16 @@ pub fn page_text(page: &Page, kind: PageKind) -> String {
     sections.join("\n\n")
 }
 
+/// Confirms a saved reply or forward draft. Its subject comes from the original sender.
+pub fn response_draft_text(label: &str, value: &Value) -> String {
+    format!(
+        "Saved {label} draft “{}”. Review it in Outlook or send it with \
+         `outlook mail draft send`.\nID: {}",
+        title(value, "/subject", "(no subject)"),
+        field(value, "/id")
+    )
+}
+
 pub fn message_text(value: &Value) -> String {
     let mut lines = vec![
         accent(&title(value, "/subject", "(no subject)")),

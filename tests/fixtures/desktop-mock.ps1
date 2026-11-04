@@ -49,6 +49,7 @@ class MockMail {
     [string] $Body = 'Full message body'
     [int] $BodyFormat = 1
     [string] $HTMLBody = ''
+    [string] $ConversationID = 'C0FFEE01'
     [MockRecipients] $Recipients = [MockRecipients]::new()
     [MockFolder] $Parent = [MockFolder]::new()
     [string] $ReplyMode = ''
@@ -64,9 +65,15 @@ class MockMail {
         $this.EntryID='AB99'; $this.Parent=$folder; $this.Record('move'); return $this
     }
     [object] Reply() {
-        $reply = [MockMail]::new(); $reply.Sent=$false; $reply.ReplyMode='reply'
-        $reply.BodyFormat=$this.BodyFormat; $reply.HTMLBody=$this.HTMLBody; $reply.Body=$this.Body
+        $reply = $this.Response('reply', 'RE01')
         [void]$reply.Recipients.Add('sender@example.com'); return $reply
+    }
+    [object] Forward() { return $this.Response('forward', 'FW01') }
+    [object] Response([string] $mode, [string] $entry) {
+        $response = [MockMail]::new(); $response.Sent=$false; $response.ReplyMode=$mode; $response.EntryID=$entry
+        $response.BodyFormat=$this.BodyFormat; $response.HTMLBody=$this.HTMLBody; $response.Body=$this.Body
+        $response.ConversationID=$this.ConversationID
+        return $response
     }
     [object] ReplyAll() {
         $reply = $this.Reply(); $reply.ReplyMode='all'

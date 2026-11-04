@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use outlook_cli::auth;
-use outlook_cli::backend::MailBackend;
+use outlook_cli::backend::{DraftKind, MailBackend};
 use outlook_cli::cli::{
     AttachmentCommand, AuthCommand, CalendarCommand, Cli, Command, ConfigCommand, DraftCommand,
     InitArgs, MailCommand, PageArgs, ProfileCommand,
@@ -16,7 +16,7 @@ use outlook_cli::desktop::{self, DesktopClient};
 use outlook_cli::error::AppError;
 use outlook_cli::graph::{self, GraphClient, Page};
 use outlook_cli::output::{Output, OutputFormat, print_error, structured_from_args};
-use outlook_cli::presentation::{PageKind, message_text, page_text};
+use outlook_cli::presentation::{PageKind, message_text, page_text, response_draft_text};
 use outlook_cli::schema;
 
 #[tokio::main]
@@ -647,6 +647,37 @@ async fn draft_command(
                 .await?;
             out.value(&value, || "Updated draft.".into())
         }
+        DraftCommand::Reply {
+            id,
+            all,
+            cc,
+            bcc,
+            body,
+        } => {
+            let kind = if all {
+                DraftKind::ReplyAll
+            } else {
+                DraftKind::Reply
+            };
+            response_draft(profile, &id, kind, [&[], &cc, &bcc], &body, out).await
+        }
+        DraftCommand::Forward {
+            id,
+            to,
+            cc,
+            bcc,
+            body,
+        } => {
+            response_draft(
+                profile,
+                &id,
+                DraftKind::Forward,
+                [&to, &cc, &bcc],
+                &body,
+                out,
+            )
+            .await
+        }
         DraftCommand::Send { id } => {
             let value = MailBackend::connect_writable(profile)
                 .await?
@@ -663,6 +694,32 @@ async fn draft_command(
             out.value(&value, || "Deleted draft.".into())
         }
     }
+}
+
+async fn response_draft(
+    profile: Option<&str>,
+    id: &str,
+    kind: DraftKind,
+    [to, cc, bcc]: [&[String]; 3],
+    body: &str,
+    out: Output,
+) -> Result<(), AppError> {
+    validate_addresses(to)?;
+    validate_addresses(cc)?;
+    validate_addresses(bcc)?;
+    let body = read_body(body)?;
+    let value = MailBackend::connect_writable(profile)
+        .await?
+        .create_response_draft(id, kind, to, cc, bcc, &body)
+        .await?;
+    out.value(&value, || {
+        let label = match kind {
+            DraftKind::Reply => "reply",
+            DraftKind::ReplyAll => "reply-all",
+            DraftKind::Forward => "forward",
+        };
+        response_draft_text(label, &value)
+    })
 }
 
 fn recipient_update(addresses: &[String], clear: bool) -> Option<&[String]> {
@@ -883,7 +940,7 @@ async fn doctor(profile_arg: Option<&str>, offline: bool, out: Output) -> Result
 
 fn capabilities(out: Output) -> Result<(), AppError> {
     let value = serde_json::json!({
-        "supported":["read-only keyboard inbox with search, folders, pagination, and message preview","delegated device-code OAuth","personal and work/school accounts","mail listing, reading, search, and field projection","sending, replying, moving, deleting, and read-state updates","draft lifecycle","attachment upload and download up to 150 MiB","calendar agenda and event creation","immutable Outlook IDs","read-only profiles","CLI Spec v0.3"],
+        "supported":["read-only keyboard inbox with search, folders, pagination, and message preview","delegated device-code OAuth","personal and work/school accounts","mail listing, reading, search, and field projection","sending, replying, moving, deleting, and read-state updates","draft lifecycle, including threaded reply and forward drafts","attachment upload and download up to 150 MiB","calendar agenda and event creation","immutable Outlook IDs","read-only profiles","CLI Spec v0.3"],
         "planned":["browser PKCE login","HTML composition and inline attachments","meeting responses","contacts and categories","delta synchronization and local cache"],
         "api":"Microsoft Graph v1.0",
         "backends":schema::backend_capabilities()

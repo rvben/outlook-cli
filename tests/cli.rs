@@ -30,6 +30,8 @@ fn schema_is_offline_and_describes_the_core_surface() {
         "mail draft list",
         "mail draft create",
         "mail draft update",
+        "mail draft reply",
+        "mail draft forward",
         "mail draft send",
         "mail draft delete",
         "mail attachment list",
@@ -391,4 +393,71 @@ fn short_text_flag_also_controls_parse_errors() {
         .stderr(
             predicate::str::contains("error:").and(predicate::str::contains("\"error\":").not()),
         );
+}
+
+#[test]
+fn response_drafts_validate_arguments_before_authentication() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("outlook")
+            .unwrap()
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env_remove("OUTLOOK_ACCESS_TOKEN")
+            .args(args)
+            .assert()
+            .code(2)
+    };
+    run(&["mail", "draft", "forward", "message-1", "--body", "FYI"])
+        .stderr(predicate::str::contains("--to"));
+    run(&[
+        "mail",
+        "draft",
+        "reply",
+        "message-1",
+        "--cc",
+        "not-an-address",
+    ])
+    .stderr(predicate::str::contains(
+        "invalid email address: not-an-address",
+    ));
+    run(&[
+        "mail",
+        "draft",
+        "forward",
+        "message-1",
+        "--to",
+        "a b@example.com",
+    ])
+    .stderr(predicate::str::contains("invalid email address"));
+}
+
+#[test]
+fn read_only_profile_blocks_response_drafts_before_authentication() {
+    let temp = tempfile::tempdir().unwrap();
+    Command::cargo_bin("outlook")
+        .unwrap()
+        .env("XDG_CONFIG_HOME", temp.path())
+        .args(["init", "--read-only", "--no-login"])
+        .assert()
+        .success();
+    for args in [
+        vec!["mail", "draft", "reply", "message-1", "--all"],
+        vec![
+            "mail",
+            "draft",
+            "forward",
+            "message-1",
+            "--to",
+            "next@example.com",
+        ],
+    ] {
+        Command::cargo_bin("outlook")
+            .unwrap()
+            .env("XDG_CONFIG_HOME", temp.path())
+            .env_remove("OUTLOOK_ACCESS_TOKEN")
+            .args(args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("\"kind\":\"read_only\""));
+    }
 }
