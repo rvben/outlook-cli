@@ -167,7 +167,27 @@ fn powershell_bridge_writes_mail_with_mock_outlook() {
             value["_mock"]["body"],
             "Thanks 日本語 $(exit)\r\n\r\nFull message body"
         );
+        assert_eq!(value["_mock"]["bodyFormat"], 1);
     }
+    let (ok, value) = bridge(json!({
+        "operation":"reply",
+        "id":{"entry":"HT01","store":"AABB"},
+        "body":"See <script> & \"notes\"\r\n  indented\tcolumn  two \nnext 日本語",
+        "all":false
+    }));
+    assert!(ok, "{value}");
+    assert_eq!(value["_mock"]["action"], "send");
+    assert_eq!(
+        value["_mock"]["bodyFormat"], 2,
+        "an HTML reply must stay HTML"
+    );
+    assert_eq!(
+        value["_mock"]["htmlBody"],
+        "<html><head><style>p{margin:0}</style></head><body lang=EN-US style=\"tab-interval:36pt\">\
+         <div>See &lt;script&gt; &amp; &quot;notes&quot;<br>\
+         &nbsp;&nbsp;indented&nbsp;&nbsp;&nbsp;&nbsp;column &nbsp;two <br>next 日本語</div><br>\
+         <div class=WordSection1><p>Original <b>bold</b></p></div></body></html>"
+    );
     for operation in ["send", "draft_create"] {
         let (ok, value) = bridge(
             json!({"operation":operation,"to":["to@example.com"],"cc":["cc@example.com"],"bcc":["bcc@example.com"],"subject":"O'Brien; 日本語", "body":"`test` $(exit)\nhello"}),

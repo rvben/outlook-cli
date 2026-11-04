@@ -72,6 +72,24 @@ function EditMail($mail, $request) {
     if ($null -ne $request.subject) { $mail.Subject = [string]$request.subject }
     if ($null -ne $request.body) { $mail.BodyFormat = 1; $mail.Body = [string]$request.body }
 }
+function PrependBody($mail, $text) {
+    # Keeps the generated reply's format so quoted HTML and inline images survive.
+    if ($mail.BodyFormat -eq 1) {
+        $mail.Body = $text + "`r`n`r`n" + [string]$mail.Body
+        return
+    }
+    $html = [string]$mail.HTMLBody
+    # Non-breaking spaces keep indentation and aligned columns, which HTML would collapse.
+    $lines = foreach ($line in ($text -split "`r?`n")) {
+        $encoded = [Net.WebUtility]::HtmlEncode($line).Replace("`t", '&nbsp;&nbsp;&nbsp;&nbsp;')
+        [regex]::Replace($encoded, '(?<=^| ) ', '&nbsp;')
+    }
+    $block = '<div>' + ($lines -join '<br>') + '</div><br>'
+    $tag = [regex]::Match($html, '<body\b[^>]*>', 'IgnoreCase')
+    $index = 0
+    if ($tag.Success) { $index = $tag.Index + $tag.Length }
+    $mail.HTMLBody = $html.Insert($index, $block)
+}
 function SendMail($mail) {
     $recipients = Keep ($mail.Recipients)
     if ($recipients.Count -eq 0 -or -not $recipients.ResolveAll()) {
@@ -131,8 +149,7 @@ try {
                 'reply' {
                     if ($request.all) { $reply = Keep ($mail.ReplyAll()) }
                     else { $reply = Keep ($mail.Reply()) }
-                    $reply.BodyFormat = 1
-                    $reply.Body = [string]$request.body + "`r`n`r`n" + [string]$reply.Body
+                    PrependBody $reply ([string]$request.body)
                     SendMail $reply
                     $result = @{sent=$true; message_id=$id; reply_all=[bool]$request.all}
                 }

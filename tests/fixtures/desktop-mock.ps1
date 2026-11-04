@@ -48,11 +48,12 @@ class MockMail {
     [object] $Attachments = [pscustomobject]@{Count=0}
     [string] $Body = 'Full message body'
     [int] $BodyFormat = 1
+    [string] $HTMLBody = ''
     [MockRecipients] $Recipients = [MockRecipients]::new()
     [MockFolder] $Parent = [MockFolder]::new()
     [string] $ReplyMode = ''
     [void] Record([string] $action) {
-        $state = @{action=$action; subject=$this.Subject; body=$this.Body; unread=$this.UnRead;
+        $state = @{action=$action; subject=$this.Subject; body=$this.Body; htmlBody=$this.HTMLBody; bodyFormat=$this.BodyFormat; unread=$this.UnRead;
             recipients=@($this.Recipients.Rows.ToArray()); reply=$this.ReplyMode; entry=$this.EntryID; store=$this.Parent.StoreID}
         [IO.File]::WriteAllText($env:OUTLOOK_MOCK_STATE, ($state | ConvertTo-Json -Depth 8))
     }
@@ -64,6 +65,7 @@ class MockMail {
     }
     [object] Reply() {
         $reply = [MockMail]::new(); $reply.Sent=$false; $reply.ReplyMode='reply'
+        $reply.BodyFormat=$this.BodyFormat; $reply.HTMLBody=$this.HTMLBody; $reply.Body=$this.Body
         [void]$reply.Recipients.Add('sender@example.com'); return $reply
     }
     [object] ReplyAll() {
@@ -102,6 +104,11 @@ class MockNamespace {
                 $bcc = $draft.Recipients.Add('hidden@example.com'); $bcc.Type=3
             }
             return $draft
+        }
+        if ($store -eq 'AABB' -and $entry -eq 'HT01') {
+            $mail = [MockMail]::new(); $mail.EntryID=$entry; $mail.BodyFormat=2; $mail.Body='Original bold'
+            $mail.HTMLBody='<html><head><style>p{margin:0}</style></head><body lang=EN-US style="tab-interval:36pt"><div class=WordSection1><p>Original <b>bold</b></p></div></body></html>'
+            return $mail
         }
         if ($entry -eq 'CA01') { $item = [MockMail]::new(); $item.Class=26; return $item }
         if ($store -eq 'AABB') {
