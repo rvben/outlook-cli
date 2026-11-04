@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.6](https://github.com/rvben/outlook-cli/compare/v0.2.5...v0.2.6) - 2026-11-04
+
+### Added
+
+- **mail**: save threaded reply and forward drafts ([056b62e](https://github.com/rvben/outlook-cli/commit/056b62ef69296a8232d172d68449085ac811bde7))
+
+### Fixed
+
+- **desktop**: keep HTML formatting when replying ([de8ae81](https://github.com/rvben/outlook-cli/commit/de8ae8168e065cc57c5aa5c5f72fb37a066a29e1))
+
 ## [0.2.5](https://github.com/rvben/outlook-cli/compare/v0.2.4...v0.2.5) - 2026-09-27
 
 ### Fixed
