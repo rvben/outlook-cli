@@ -9,3 +9,9 @@ lint = true
 tests = true
 lint_command = "cargo fmt -- --check && cargo clippy --locked --all-targets -- -D warnings"
 test_command = "cargo test --locked --all-targets"
+
+[verify]
+# The tap updates itself on a schedule, outside this repo's release workflow.
+tap = "rvben/homebrew-tap"
+# Release workflows only pull a ghcr image; no image is published.
+skip = ["ghcr"]
