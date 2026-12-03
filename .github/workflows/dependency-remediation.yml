@@ -18,6 +18,7 @@ jobs:
       paths: Cargo.toml
       allowed-paths: Cargo.toml Cargo.lock
       publish: true
-      validation-command: make check
+      prepare-command: make prepare-dependency-ci
+      validation-command: make lint test-linux
       auto-merge: true
       merge-method: squash

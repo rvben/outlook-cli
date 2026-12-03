@@ -15,6 +15,17 @@ fmt:
 
 check: lint test
 
+.PHONY: prepare-dependency-ci test-linux
+APT_GET ?= sudo apt-get
+
+prepare-dependency-ci:
+	$(APT_GET) update
+	$(APT_GET) install -y gnome-keyring dbus-x11
+
+test-linux:
+	dbus-run-session -- bash -euo pipefail -c 'printf "\n" | gnome-keyring-daemon --unlock --components=secrets; exec $(MAKE) test'
+
+
 run:
 	cargo run --locked --
 

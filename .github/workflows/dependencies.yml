@@ -20,6 +20,7 @@ jobs:
       allowed-paths: Cargo.toml Cargo.lock
       lock: true
       max-bump: minor
-      validation-command: make check
+      prepare-command: make prepare-dependency-ci
+      validation-command: make lint test-linux
       auto-merge: true
       merge-method: squash
