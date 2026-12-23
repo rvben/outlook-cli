@@ -235,6 +235,26 @@ async fn updating_a_draft_changes_only_requested_fields() {
 }
 
 #[tokio::test]
+async fn updating_a_draft_with_empty_cc_and_bcc_clears_them() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/v1.0/me/messages/draft-1"))
+        .and(body_json(json!({"ccRecipients":[],"bccRecipients":[]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"draft-1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client =
+        GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
+    let empty: Vec<String> = Vec::new();
+
+    client
+        .update_draft("draft-1", None, Some(&empty), Some(&empty), None, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn sending_a_draft_posts_an_empty_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
