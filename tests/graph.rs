@@ -479,6 +479,28 @@ async fn an_upload_that_is_never_confirmed_is_an_error() {
 }
 
 #[tokio::test]
+async fn an_unreachable_upload_url_is_not_echoed_in_the_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1.0/me/messages/draft-1/attachments/createUploadSession",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "uploadUrl":"https://127.0.0.1:1/upload?authtoken=upload-session-token"
+        })))
+        .mount(&server)
+        .await;
+
+    let error = add_large(&server, &varied_bytes(3 * 1024 * 1024))
+        .await
+        .unwrap_err();
+
+    let message = error.to_string();
+    assert!(message.contains("unreachable"), "{message}");
+    assert!(!message.contains("upload-session-token"), "{message}");
+}
+
+#[tokio::test]
 async fn listing_attachments_returns_metadata_without_file_content() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

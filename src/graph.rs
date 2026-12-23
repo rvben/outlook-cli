@@ -368,7 +368,7 @@ impl GraphClient {
                 .body(chunk.to_vec())
                 .send()
                 .await
-                .map_err(unreachable)?;
+                .map_err(|error| unreachable(error.without_url()))?;
             let response = self.checked(response).await?;
             // 201 is the only answer that means the file is attached; earlier
             // chunks are answered with the ranges still expected.
