@@ -7,6 +7,7 @@ use crate::{backend::DraftKind, error::AppError};
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 const MESSAGE_SUMMARY_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,importance,bodyPreview,conversationId,webLink";
 const MESSAGE_DETAIL_FIELDS: &str = "id,subject,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,importance,bodyPreview,body,conversationId,webLink";
+const ATTACHMENT_FIELDS: &str = "id,name,contentType,size,isInline,lastModifiedDateTime";
 const IMMUTABLE_ID: &str = "IdType=\"ImmutableId\"";
 const SMALL_ATTACHMENT_LIMIT: usize = 3 * 1024 * 1024;
 pub const MAX_ATTACHMENT_SIZE: usize = 150 * 1024 * 1024;
@@ -261,10 +262,7 @@ impl GraphClient {
             let mut url =
                 self.endpoint(&format!("me/messages/{}/attachments", segment(message_id)))?;
             url.query_pairs_mut()
-                .append_pair(
-                    "$select",
-                    "id,name,contentType,size,isInline,lastModifiedDateTime",
-                )
+                .append_pair("$select", ATTACHMENT_FIELDS)
                 .append_pair("$top", &limit.to_string());
             url
         };
@@ -354,13 +352,14 @@ impl GraphClient {
             return Err(AppError::Api("attachment upload URL must use HTTPS".into()));
         }
 
-        let mut final_value = None;
+        let mut location = None;
         for (index, chunk) in bytes.chunks(UPLOAD_CHUNK_SIZE).enumerate() {
             let start = index * UPLOAD_CHUNK_SIZE;
             let end = start + chunk.len() - 1;
             let response = self
                 .http
                 .put(upload_url.clone())
+                .header("Content-Type", "application/octet-stream")
                 .header("Content-Length", chunk.len())
                 .header(
                     "Content-Range",
@@ -370,17 +369,54 @@ impl GraphClient {
                 .send()
                 .await
                 .map_err(unreachable)?;
-            let status = response.status();
             let response = self.checked(response).await?;
-            if status != reqwest::StatusCode::ACCEPTED {
-                final_value = Some(response.json().await.map_err(|error| {
-                    AppError::Api(format!("invalid attachment upload response: {error}"))
-                })?);
+            // 201 is the only answer that means the file is attached; earlier
+            // chunks are answered with the ranges still expected.
+            if response.status() == reqwest::StatusCode::CREATED {
+                location = Some(
+                    response
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(attachment_id_from_location),
+                );
             }
         }
-        final_value.ok_or_else(|| {
-            AppError::Api("attachment upload ended without a completed attachment".into())
-        })
+        let Some(attachment_id) = location else {
+            return Err(AppError::Api(
+                "attachment upload ended without a completed attachment".into(),
+            ));
+        };
+        Ok(self
+            .uploaded_attachment(message_id, attachment_id, name, content_type)
+            .await)
+    }
+
+    /// Describe an attachment that is already stored. This cannot fail: an error
+    /// here would invite a retry that attaches the file a second time. What
+    /// cannot be read back is null.
+    async fn uploaded_attachment(
+        &self,
+        message_id: &str,
+        attachment_id: Option<String>,
+        name: &str,
+        content_type: &str,
+    ) -> Value {
+        if let Some(id) = &attachment_id
+            && let Ok(mut url) = self.endpoint(&format!(
+                "me/messages/{}/attachments/{}",
+                segment(message_id),
+                segment(id)
+            ))
+        {
+            url.query_pairs_mut()
+                .append_pair("$select", ATTACHMENT_FIELDS);
+            if let Ok(attachment) = self.get_value(url, false, None, false).await {
+                return attachment;
+            }
+        }
+        // The service's size differs from the local byte count, so it is unknown.
+        json!({"id":attachment_id,"name":name,"contentType":content_type,"size":null})
     }
 
     pub async fn reply(&self, id: &str, body: &str, all: bool) -> Result<Value, AppError> {
@@ -697,6 +733,18 @@ fn recipients(addresses: &[String]) -> Vec<Value> {
         .iter()
         .map(|address| json!({"emailAddress":{"address":address}}))
         .collect()
+}
+
+/// The attachment id in a completed upload's `Location` header, which ends in
+/// `Attachments('<id>')`.
+fn attachment_id_from_location(location: &str) -> Option<String> {
+    let (_, id) = location.rsplit_once("Attachments('")?;
+    let id = id.strip_suffix("')").filter(|id| !id.is_empty())?;
+    // Percent-decode, keeping a literal `+` as it is.
+    let encoded = format!("id={}", id.replace('+', "%2B"));
+    url::form_urlencoded::parse(encoded.as_bytes())
+        .next()
+        .map(|(_, id)| id.into_owned())
 }
 
 fn segment(value: &str) -> String {

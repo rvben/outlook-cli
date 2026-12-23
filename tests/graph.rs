@@ -1,8 +1,9 @@
 use outlook_cli::backend::DraftKind;
+use outlook_cli::error::AppError;
 use outlook_cli::graph::GraphClient;
 use serde_json::json;
 use wiremock::matchers::{body_bytes, body_json, header, method, path, query_param};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, MockBuilder, MockServer, ResponseTemplate};
 
 #[tokio::test]
 async fn inbox_requests_immutable_ids_and_a_bounded_page() {
@@ -281,10 +282,17 @@ async fn adding_a_small_file_attachment_uses_base64_content() {
     assert_eq!(attachment["id"], "attachment-1");
 }
 
-#[tokio::test]
-async fn adding_a_large_file_attachment_uses_an_upload_session() {
-    let server = MockServer::start().await;
-    let bytes = vec![b'x'; 3 * 1024 * 1024];
+/// Microsoft Graph's upload chunk size as sent by the client.
+const CHUNK: usize = 10 * 320 * 1024;
+
+/// The final `Location` header, in the shape Microsoft documents.
+const LOCATION: &str = "https://outlook.office.com/api/v2.0/Users('user')/Messages('draft-1')/Attachments('AAMk-attachment_2=')";
+
+fn varied_bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|index| (index % 251) as u8).collect()
+}
+
+async fn mount_upload_session(server: &MockServer, size: usize) {
     Mock::given(method("POST"))
         .and(path(
             "/v1.0/me/messages/draft-1/attachments/createUploadSession",
@@ -293,8 +301,8 @@ async fn adding_a_large_file_attachment_uses_an_upload_session() {
             "AttachmentItem":{
                 "attachmentType":"file",
                 "name":"large.bin",
-                "size":3145728,
-                "contentType":"application/octet-stream"
+                "size":size,
+                "contentType":"application/pdf"
             }
         })))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
@@ -303,29 +311,171 @@ async fn adding_a_large_file_attachment_uses_an_upload_session() {
             "nextExpectedRanges":["0-"]
         })))
         .expect(1)
-        .mount(&server)
+        .mount(server)
         .await;
+}
+
+fn chunk_mock(bytes: &[u8], index: usize, response: ResponseTemplate) -> Mock {
+    let start = index * CHUNK;
+    let end = bytes.len().min(start + CHUNK);
     Mock::given(method("PUT"))
         .and(path("/upload"))
-        .and(header("content-range", "bytes 0-3145727/3145728"))
-        .and(header("content-length", "3145728"))
-        .and(body_bytes(bytes.clone()))
-        .respond_with(
-            ResponseTemplate::new(201)
-                .set_body_json(json!({"id":"attachment-2","name":"large.bin","size":3145728})),
-        )
+        .and(header("content-type", "application/octet-stream"))
+        .and(header(
+            "content-range",
+            format!("bytes {start}-{}/{}", end - 1, bytes.len()),
+        ))
+        .and(header("content-length", (end - start).to_string()))
+        .and(body_bytes(bytes[start..end].to_vec()))
+        .respond_with(response)
+        .expect(1)
+}
+
+fn intermediate(next: usize) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "expirationDateTime":"2026-09-03T12:00:00Z",
+        "nextExpectedRanges":[format!("{next}-")]
+    }))
+}
+
+fn created() -> ResponseTemplate {
+    ResponseTemplate::new(201).insert_header("Location", LOCATION)
+}
+
+fn attachment_metadata() -> MockBuilder {
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1.0/me/messages/draft-1/attachments/AAMk-attachment_2%3D",
+        ))
+        .and(query_param(
+            "$select",
+            "id,name,contentType,size,isInline,lastModifiedDateTime",
+        ))
+}
+
+async fn add_large(server: &MockServer, bytes: &[u8]) -> Result<serde_json::Value, AppError> {
+    GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri()))
+        .unwrap()
+        .add_file_attachment("draft-1", "large.bin", "application/pdf", bytes)
+        .await
+}
+
+#[tokio::test]
+async fn adding_a_large_file_attachment_uses_an_upload_session() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(3 * 1024 * 1024);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, created()).mount(&server).await;
+    // The service's size includes its own overhead, so it differs from ours.
+    let stored = json!({"id":"AAMk-attachment_2=","name":"large.bin","contentType":"application/pdf","size":3300000});
+    attachment_metadata()
+        .respond_with(ResponseTemplate::new(200).set_body_json(stored.clone()))
         .expect(1)
         .mount(&server)
         .await;
-    let client =
-        GraphClient::with_base("secret".into(), &format!("{}/v1.0", server.uri())).unwrap();
 
-    let attachment = client
-        .add_file_attachment("draft-1", "large.bin", "application/octet-stream", &bytes)
-        .await
-        .unwrap();
+    let attachment = add_large(&server, &bytes).await.unwrap();
 
-    assert_eq!(attachment["id"], "attachment-2");
+    assert_eq!(attachment, stored);
+}
+
+#[tokio::test]
+async fn a_large_attachment_is_uploaded_in_consecutive_chunks() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(2 * CHUNK + 12_345);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, intermediate(CHUNK))
+        .mount(&server)
+        .await;
+    chunk_mock(&bytes, 1, intermediate(2 * CHUNK))
+        .mount(&server)
+        .await;
+    chunk_mock(&bytes, 2, created()).mount(&server).await;
+    attachment_metadata()
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"AAMk-attachment_2="})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let attachment = add_large(&server, &bytes).await.unwrap();
+
+    assert_eq!(attachment["id"], "AAMk-attachment_2=");
+}
+
+#[tokio::test]
+async fn an_upload_succeeds_when_the_stored_attachment_cannot_be_read_back() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(3 * 1024 * 1024);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, created()).mount(&server).await;
+    attachment_metadata()
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "5"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let attachment = add_large(&server, &bytes).await.unwrap();
+
+    assert_eq!(
+        attachment,
+        json!({"id":"AAMk-attachment_2=","name":"large.bin","contentType":"application/pdf","size":null})
+    );
+}
+
+#[tokio::test]
+async fn an_upload_without_a_usable_location_reports_an_unknown_id() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(3 * 1024 * 1024);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, ResponseTemplate::new(201))
+        .mount(&server)
+        .await;
+
+    let attachment = add_large(&server, &bytes).await.unwrap();
+
+    assert_eq!(
+        attachment,
+        json!({"id":null,"name":"large.bin","contentType":"application/pdf","size":null})
+    );
+}
+
+#[tokio::test]
+async fn a_failed_chunk_stops_the_upload() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(2 * CHUNK + 12_345);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, intermediate(CHUNK))
+        .mount(&server)
+        .await;
+    chunk_mock(
+        &bytes,
+        1,
+        ResponseTemplate::new(500)
+            .set_body_json(json!({"error":{"message":"storage unavailable"}})),
+    )
+    .mount(&server)
+    .await;
+    chunk_mock(&bytes, 2, created())
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let error = add_large(&server, &bytes).await.unwrap_err();
+
+    assert!(matches!(error, AppError::Api(_)), "{error:?}");
+    assert!(error.to_string().contains("storage unavailable"), "{error}");
+}
+
+#[tokio::test]
+async fn an_upload_that_is_never_confirmed_is_an_error() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(3 * 1024 * 1024);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, intermediate(0)).mount(&server).await;
+
+    let error = add_large(&server, &bytes).await.unwrap_err();
+
+    assert!(matches!(error, AppError::Api(_)), "{error:?}");
 }
 
 #[tokio::test]

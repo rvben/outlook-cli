@@ -426,9 +426,9 @@ pub fn generate(command_filter: Option<&str>) -> Value {
                 "Attach a local file to a draft, up to 150 MiB",
                 "non_idempotent",
                 vec![
-                    field("id", "string"),
+                    json!({"name":"id","type":"string","nullable":true,"description":"Null when Microsoft Graph does not say which attachment it stored"}),
                     field("name", "string"),
-                    field("size", "integer"),
+                    json!({"name":"size","type":"integer","nullable":true,"description":"Size Microsoft Graph reports; null when the stored attachment cannot be read back"}),
                 ],
             );
             value["args"] = json!([
