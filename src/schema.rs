@@ -423,7 +423,7 @@ pub fn generate(command_filter: Option<&str>) -> Value {
         {
             let mut value = single(
                 "mail attachment add",
-                "Attach a local file to a draft, up to 150 MiB",
+                "Attach a local file to a draft, up to 150 MiB. When the answer to the last part of a large upload is lost, the draft is checked for the file; an error naming `mail attachment list` means it may be attached already, so check before retrying",
                 "non_idempotent",
                 vec![
                     json!({"name":"id","type":"string","nullable":true,"description":"Null when Microsoft Graph does not say which attachment it stored"}),

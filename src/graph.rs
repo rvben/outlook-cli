@@ -12,6 +12,9 @@ const IMMUTABLE_ID: &str = "IdType=\"ImmutableId\"";
 const SMALL_ATTACHMENT_LIMIT: usize = 3 * 1024 * 1024;
 pub const MAX_ATTACHMENT_SIZE: usize = 150 * 1024 * 1024;
 const UPLOAD_CHUNK_SIZE: usize = 10 * 320 * 1024;
+const ATTACHMENT_PAGE: u16 = 100;
+const SETTLE_ATTEMPTS: u32 = 3;
+const SETTLE_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Page {
@@ -352,11 +355,14 @@ impl GraphClient {
             return Err(AppError::Api("attachment upload URL must use HTTPS".into()));
         }
 
+        // Compared with the draft after the upload if the last answer is lost.
+        // Not being able to list must not stop an upload that can succeed.
+        let before = self.attachments_named(message_id, name).await.ok();
         let mut location = None;
         for (index, chunk) in bytes.chunks(UPLOAD_CHUNK_SIZE).enumerate() {
             let start = index * UPLOAD_CHUNK_SIZE;
             let end = start + chunk.len() - 1;
-            let response = self
+            let sent = self
                 .http
                 .put(upload_url.clone())
                 .header("Content-Type", "application/octet-stream")
@@ -367,9 +373,24 @@ impl GraphClient {
                 )
                 .body(chunk.to_vec())
                 .send()
-                .await
-                .map_err(|error| unreachable(error.without_url()))?;
-            let response = self.checked(response).await?;
+                .await;
+            // Only the last chunk completes the file. If it was sent and the
+            // answer is lost or a server error, the file may be attached.
+            let last = end + 1 == bytes.len();
+            let unclear = match &sent {
+                Ok(response) => response.status().is_server_error(),
+                Err(error) => !error.is_connect(),
+            };
+            let response = match sent {
+                Ok(response) => self.checked(response).await,
+                Err(error) => Err(unreachable(error.without_url())),
+            };
+            let response = match response {
+                Err(error) if last && unclear => {
+                    return self.settle_upload(message_id, name, before, error).await;
+                }
+                response => response?,
+            };
             // 201 is the only answer that means the file is attached; earlier
             // chunks are answered with the ranges still expected.
             if response.status() == reqwest::StatusCode::CREATED {
@@ -383,13 +404,80 @@ impl GraphClient {
             }
         }
         let Some(attachment_id) = location else {
-            return Err(AppError::Api(
-                "attachment upload ended without a completed attachment".into(),
-            ));
+            let error =
+                AppError::Api("attachment upload ended without a completed attachment".into());
+            return self.settle_upload(message_id, name, before, error).await;
         };
         Ok(self
             .uploaded_attachment(message_id, attachment_id, name, content_type)
             .await)
+    }
+
+    /// Find out whether an upload without a clear final answer was stored, by
+    /// comparing the draft with how it was before. The service may still be
+    /// storing the file, so one that is not there yet is looked for again.
+    ///
+    /// `cause` is what went wrong. It is reported, with how to check, unless the
+    /// draft gained exactly one attachment of this name.
+    async fn settle_upload(
+        &self,
+        message_id: &str,
+        name: &str,
+        before: Option<Vec<Value>>,
+        cause: AppError,
+    ) -> Result<Value, AppError> {
+        let mut found = None;
+        if let Some(before) = &before {
+            for attempt in 0..SETTLE_ATTEMPTS {
+                if attempt > 0 {
+                    tokio::time::sleep(SETTLE_PAUSE).await;
+                }
+                let Ok(after) = self.attachments_named(message_id, name).await else {
+                    continue;
+                };
+                if after.len() > before.len() {
+                    let mut added = after.iter().filter(|attachment| {
+                        !before.iter().any(|known| known["id"] == attachment["id"])
+                    });
+                    if let (Some(attachment), None) = (added.next(), added.next()) {
+                        return Ok(attachment.clone());
+                    }
+                }
+                found = Some(after.len() > before.len());
+            }
+        }
+        let outcome = match found {
+            Some(false) => "the file was not on the draft when checked afterwards",
+            _ => "the file may or may not be attached",
+        };
+        let message = format!(
+            "{cause}; {outcome}. Run `outlook mail attachment list` on the draft before \
+             retrying, or it may be attached twice"
+        );
+        Err(match cause {
+            AppError::Api(_) => AppError::Api(message),
+            _ => AppError::Unexpected(message),
+        })
+    }
+
+    /// Every attachment of a message with this name.
+    async fn attachments_named(
+        &self,
+        message_id: &str,
+        name: &str,
+    ) -> Result<Vec<Value>, AppError> {
+        let mut named = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = self
+                .attachments(message_id, ATTACHMENT_PAGE, cursor.as_deref())
+                .await?;
+            named.extend(page.items.into_iter().filter(|item| item["name"] == name));
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                return Ok(named);
+            }
+        }
     }
 
     /// Describe an attachment that is already stored. This cannot fail: an error

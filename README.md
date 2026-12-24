@@ -222,6 +222,9 @@ never overwrite unless `--force` is supplied; uploads switch automatically to
 Microsoft's resumable upload sessions at 3 MiB. Once such an upload completes the
 command succeeds even if the stored attachment cannot be read back; `size` (and,
 rarely, `id`) is then null, and running it again would attach a second copy.
+If the connection drops before Microsoft confirms the last part, the command
+looks on the draft: it succeeds when the file is there, and otherwise fails with
+a message to check `outlook mail attachment list` before retrying.
 Stdout contains data; diagnostics and sign-in instructions go to stderr.
 
 ## Interactive inbox

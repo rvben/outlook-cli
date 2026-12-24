@@ -520,6 +520,154 @@ async fn an_unreachable_upload_url_is_not_echoed_in_the_error() {
     assert!(!message.contains("upload-session-token"), "{message}");
 }
 
+/// Answer the draft's attachment listings in order, repeating the last.
+fn attachment_listings(pages: Vec<ResponseTemplate>) -> Mock {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/draft-1/attachments"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            pages[index.min(pages.len() - 1)].clone()
+        })
+}
+
+fn listing(attachments: &[(&str, &str)]) -> ResponseTemplate {
+    let value: Vec<_> = attachments
+        .iter()
+        .map(|(id, name)| json!({"id":id,"name":name}))
+        .collect();
+    ResponseTemplate::new(200).set_body_json(json!({"value":value}))
+}
+
+/// Upload two chunks to a server that hangs up instead of answering the last.
+async fn upload_with_a_lost_answer(
+    listings: Vec<ResponseTemplate>,
+) -> Result<serde_json::Value, AppError> {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(CHUNK + 12_345);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, intermediate(CHUNK))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(header(
+            "content-range",
+            format!("bytes {CHUNK}-{}/{}", bytes.len() - 1, bytes.len()),
+        ))
+        .respond_with_err(|_: &wiremock::Request| {
+            std::io::Error::from(std::io::ErrorKind::ConnectionReset)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    attachment_listings(listings).mount(&server).await;
+    add_large(&server, &bytes).await
+}
+
+fn assert_says_to_check_first(error: &AppError, outcome: &str) {
+    let message = error.to_string();
+    assert!(!error.contract().retryable, "{error:?}");
+    assert!(message.contains(outcome), "{message}");
+    assert!(
+        message.contains("`outlook mail attachment list`"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn a_lost_last_answer_succeeds_when_the_attachment_was_stored() {
+    // The draft already had one of the same name, and the new one shows up
+    // only on the second look.
+    let before = [("old", "large.bin"), ("other", "notes.txt")];
+    let after = [before[0], before[1], ("new", "large.bin")];
+
+    let attachment =
+        upload_with_a_lost_answer(vec![listing(&before), listing(&before), listing(&after)])
+            .await
+            .unwrap();
+
+    assert_eq!(attachment, json!({"id":"new","name":"large.bin"}));
+}
+
+#[tokio::test]
+async fn a_lost_last_answer_is_an_error_when_the_attachment_is_not_there() {
+    // One of another name, and an older one of this name under a new id, are
+    // not the uploaded file.
+    let error = upload_with_a_lost_answer(vec![
+        listing(&[("old", "large.bin")]),
+        listing(&[("renumbered", "large.bin"), ("elsewhere", "notes.txt")]),
+    ])
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, AppError::Unexpected(_)), "{error:?}");
+    assert_says_to_check_first(&error, "was not on the draft");
+}
+
+#[tokio::test]
+async fn a_lost_last_answer_stays_unclear_when_the_draft_does_not_settle_it() {
+    let unreadable = || ResponseTemplate::new(500);
+    let two = [("a", "large.bin"), ("b", "large.bin")];
+    for listings in [
+        // Unknown before, so an attachment found after may be an older one.
+        vec![unreadable(), listing(&[("a", "large.bin")])],
+        vec![listing(&[]), unreadable()],
+        vec![listing(&[]), listing(&two)],
+    ] {
+        let error = upload_with_a_lost_answer(listings).await.unwrap_err();
+        assert_says_to_check_first(&error, "may or may not be attached");
+    }
+}
+
+#[tokio::test]
+async fn a_server_error_on_the_last_chunk_is_settled_across_listing_pages() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(3 * 1024 * 1024);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, ResponseTemplate::new(504))
+        .mount(&server)
+        .await;
+    let first_page = || {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "value":[{"id":"other","name":"notes.txt"}],
+            "@odata.nextLink":format!(
+                "{}/v1.0/me/messages/draft-1/attachments?$skip=1", server.uri()
+            )
+        }))
+    };
+    attachment_listings(vec![
+        first_page(),
+        listing(&[("old", "large.bin")]),
+        first_page(),
+        listing(&[("old", "large.bin"), ("new", "large.bin")]),
+    ])
+    .expect(4)
+    .mount(&server)
+    .await;
+
+    let attachment = add_large(&server, &bytes).await.unwrap();
+
+    assert_eq!(attachment["id"], "new");
+}
+
+#[tokio::test]
+async fn a_throttled_last_chunk_stays_retryable() {
+    let server = MockServer::start().await;
+    let bytes = varied_bytes(3 * 1024 * 1024);
+    mount_upload_session(&server, bytes.len()).await;
+    chunk_mock(&bytes, 0, ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    attachment_listings(vec![listing(&[])])
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = add_large(&server, &bytes).await.unwrap_err();
+
+    assert!(matches!(error, AppError::RateLimit(_)), "{error:?}");
+}
+
 #[tokio::test]
 async fn listing_attachments_returns_metadata_without_file_content() {
     let server = MockServer::start().await;
