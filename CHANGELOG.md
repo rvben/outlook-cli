@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.7](https://github.com/rvben/outlook-cli/compare/v0.2.6...v0.2.7) - 2026-12-24
+
+### Fixed
+
+- **mail**: keep the upload URL out of attachment errors ([73e1ffb](https://github.com/rvben/outlook-cli/commit/73e1ffb90edcbd25ab9d07e6f466c1f6f3234341))
+- **mail**: complete large attachment uploads ([621a0d2](https://github.com/rvben/outlook-cli/commit/621a0d26e667830493597b4c9e4f48c72d34b724))
+- **ci**: provision Linux credential storage for dependency tests ([528e747](https://github.com/rvben/outlook-cli/commit/528e747c0e07cfb5dfab6740e1f358672f04581a))
+
 ## [0.2.6](https://github.com/rvben/outlook-cli/compare/v0.2.5...v0.2.6) - 2026-11-04
 
 ### Added
