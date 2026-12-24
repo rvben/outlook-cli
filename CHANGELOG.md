@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.8](https://github.com/rvben/outlook-cli/compare/v0.2.7...v0.2.8) - 2026-12-25
+
+### Fixed
+
+- settle a large attachment upload whose last answer is lost ([b49af6a](https://github.com/rvben/outlook-cli/commit/b49af6a7b3fd1895c994706b2d77308e059da290))
+
 ## [0.2.7](https://github.com/rvben/outlook-cli/compare/v0.2.6...v0.2.7) - 2026-12-24
 
 ### Fixed
