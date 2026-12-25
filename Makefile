@@ -1,4 +1,7 @@
-.PHONY: build test lint fmt check run clean
+.PHONY: build test lint fmt check msrv run clean
+
+# Minimum supported Rust version, read from Cargo.toml.
+MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
 
 build:
 	cargo build --locked
@@ -14,6 +17,9 @@ fmt:
 	cargo fmt
 
 check: lint test
+
+msrv:
+	cargo +$(MSRV) check --locked --all-targets
 
 .PHONY: prepare-dependency-ci test-linux
 APT_GET ?= sudo apt-get
