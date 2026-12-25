@@ -127,7 +127,7 @@ jobs:
           path: dist
           merge-multiple: true
       - run: python scripts/release.py verify dist
-      - run: uv tool run --from twine twine check dist/*.whl dist/outlook_cli_rs-*.tar.gz
+      - run: uv tool run --from twine==7.0.0 twine check dist/*.whl dist/outlook_cli_rs-*.tar.gz
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-packages
@@ -169,7 +169,7 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: uv tool run --from twine twine upload --non-interactive dist/*.whl dist/outlook_cli_rs-*.tar.gz
+        run: uv tool run --from twine==7.0.0 twine upload --non-interactive dist/*.whl dist/outlook_cli_rs-*.tar.gz
       - name: Publish executable archives
         env:
           GH_TOKEN: ${{ github.token }}
